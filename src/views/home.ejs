@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure Exam Environment</title>
+    
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.13/codemirror.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.13/theme/dracula.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" />
+
+    <style>
+        body { background-color: #f4f4f4; height: 100vh; overflow: hidden; }
+        
+        /* Exam Intro Screen */
+        #instruction-screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(255,255,255,0.95); z-index: 1000; display: flex; align-items: center; justify-content: center; }
+        
+        #exam-container { display: none; height: 100vh; padding: 15px; }
+        .timer-text { font-size: 1.5rem; font-weight: bold; color: #dc3545; }
+        
+        /* Custom Editor & Terminal Heights */
+        .CodeMirror { height: 100% !important; flex-grow: 1; font-size: 16px; border-radius: 5px; }
+        #terminal-container { height: 100%; background-color: black; padding: 10px; overflow: hidden; border-radius: 5px; }
+        
+        .editor-wrapper { height: 45vh; margin-bottom: 0; } 
+        .terminal-wrapper { height: 25vh; }
+    </style>
+</head>
+<body>
+
+    <div id="instruction-screen">
+        <div class="card shadow" style="max-width: 600px;">
+            <div class="card-header bg-primary text-white h4 mb-0">Hello, <%= studentName %>!</div>
+            <div class="card-body">
+                <h5 class="card-title text-danger">Strict Exam Instructions</h5>
+                <ul class="list-group list-group-flush mb-3">
+                    <li class="list-group-item">1. The exam timer of 3:00:00 starts once you click Start.</li>
+                    <li class="list-group-item">2. <strong>DO NOT</strong> switch tabs, minimize the window, or exit full screen.</li>
+                    <li class="list-group-item">3. Copying, pasting, and keyboard shortcuts are disabled.</li>
+                    <li class="list-group-item text-danger fw-bold">Violations will terminate your exam immediately.</li>
+                </ul>
+                <div class="form-check mb-3">
+                    <input class="form-check-input" type="checkbox" id="agree-checkbox">
+                    <label class="form-check-label" for="agree-checkbox">I have read the instructions and take responsibility.</label>
+                </div>
+                <button class="btn btn-secondary w-100 fw-bold" id="start-test-button" disabled>Loading Status...</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="exam-container" class="container-fluid flex-column">
+        <div class="row mb-3 flex-shrink-0">
+            <div class="col-12 d-flex justify-content-between align-items-center">
+                <span class="timer-text" id="timer">03:00:00</span>
+                <button id="submit-code" class="btn btn-success fw-bold px-4">Submit Final Exam</button>
+            </div>
+        </div>
+
+        <div class="row flex-grow-1" style="min-height: 0;"> 
+            <div class="col-md-6 h-100 d-flex flex-column pe-3">
+                <div class="card border-primary shadow-sm flex-grow-1 d-flex flex-column mb-0">
+                    <div class="card-header bg-primary text-white py-2 fw-bold flex-shrink-0">Your Question</div>
+                    <div class="card-body p-4 overflow-auto">
+                        <p class="mb-0 fs-5"><%= question %></p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-md-6 h-100 d-flex flex-column ps-1">
+                <div class="d-flex flex-column mb-3" style="height: 60%;">
+                    <div class="d-flex justify-content-between mb-2 align-items-center flex-shrink-0">
+                        <h5 class="m-0 text-secondary fw-bold">Code Editor</h5>
+                        <div class="d-flex gap-2">
+                            <select class="form-select form-select-sm w-auto fw-bold" id="language">
+                                <option value="Cpp">C++</option>
+                                <option value="Python">Python</option>
+                                <option value="Java">Java</option>
+                            </select>
+                            <button id="runBtn" class="btn btn-primary btn-sm fw-bold">Run ▷</button>
+                        </div>
+                    </div>
+                    <div class="editor-wrapper flex-grow-1 border rounded" style="overflow: hidden; display: flex; flex-direction: column;">
+                        <textarea id="editor"></textarea>
+                    </div>
+                </div>
+
+                <div class="d-flex flex-column" style="height: 40%;">
+                    <div class="mb-1 text-secondary fw-bold flex-shrink-0">Terminal Output</div>
+                    <div id="terminal-container" class="terminal-wrapper flex-grow-1 border rounded" style="background-color: black; overflow: hidden; padding: 10px;"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.13/codemirror.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.13/mode/clike/clike.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.13/mode/python/python.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.13/addon/edit/closebrackets.min.js"></script>
+    
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
+
+    <script>
+        const socket = io();
+        socket.emit("join-private-room", "<%= studentName %>");
+
+        const agreeCheckbox = document.getElementById('agree-checkbox');
+        const startButton = document.getElementById('start-test-button');
+        
+        let isAdminReady = "<%= examStatus %>" === "pending"; 
+
+        function updateButtonState() {
+            if (isAdminReady && agreeCheckbox.checked) {
+                startButton.disabled = false;
+                startButton.className = "btn btn-success w-100 fw-bold";
+                startButton.innerText = "Start Test in Fullscreen";
+            } else {
+                startButton.disabled = true;
+                startButton.className = "btn btn-secondary w-100 fw-bold";
+                startButton.innerText = !isAdminReady ? "Waiting for Admin to Unlock Exam..." : "Check the box to start";
+            }
+        }
+
+        agreeCheckbox.addEventListener('change', updateButtonState);
+        updateButtonState(); 
+
+        socket.on('exam-is-live', () => {
+            isAdminReady = true;
+            updateButtonState();
+            showCustomAlert("The Admin has started the exam! You may begin.");
+        });
+
+        socket.on('exam-is-locked', () => {
+            isAdminReady = false;
+            updateButtonState(); 
+            showCustomAlert("The Admin has locked the exam access. Please wait.");
+        });
+
+
+        history.pushState(null, null, location.href);
+        window.onpopstate = function () {
+            history.pushState(null, null, location.href);
+            triggerWarning("You cannot use the Back button! Stay on the exam page.");
+        };
+
+
+        const editor = CodeMirror.fromTextArea(document.getElementById("editor"), {
+            mode: "text/x-c++src",
+            theme: "dracula",
+            lineNumbers: true,
+            autoCloseBrackets: true
+        });
+
+        const term = new Terminal({ cursorBlink: true, theme: { background: '#1e1e1e', foreground: '#ffffff' }, convertEol: true });
+        const fitAddon = new FitAddon.FitAddon();
+        term.loadAddon(fitAddon);
+        term.open(document.getElementById('terminal-container'));
+
+
+        const timerDisplay = document.getElementById('timer');
+        let timerInterval;
+        const maxWarnings = 20; 
+
+        startButton.addEventListener('click', () => {
+            document.getElementById('instruction-screen').style.display = 'none';
+            document.getElementById('exam-container').style.display = 'flex';
+            
+            setTimeout(() => { fitAddon.fit(); editor.refresh(); }, 100);
+            openFullscreen();
+            startTimer();
+        });
+
+        function openFullscreen() {
+            const elem = document.documentElement;
+            if (elem.requestFullscreen) elem.requestFullscreen();
+            else if (elem.webkitRequestFullscreen) elem.webkitRequestFullscreen();
+            else if (elem.msRequestFullscreen) elem.msRequestFullscreen();
+        }
+
+        window.reEnterFullscreen = function() {
+            openFullscreen();
+            const overlay = document.getElementById("force-fullscreen-overlay");
+            if (overlay) overlay.remove();
+            document.getElementById("exam-container").style.display = 'flex';
+        };
+
+        function startTimer() {
+            const studentKey = "examEndTime_<%= studentName %>";
+            let examEndTime = localStorage.getItem(studentKey);
+            
+            if (!examEndTime) {
+                examEndTime = Date.now() + (3 * 60 * 60 * 1000); 
+                localStorage.setItem(studentKey, examEndTime);
+            }
+
+            timerInterval = setInterval(() => {
+                let now = Date.now();
+                let timeRemaining = Math.floor((examEndTime - now) / 1000); 
+                
+                if (timeRemaining <= 0) {
+                    clearInterval(timerInterval);
+                    timerDisplay.textContent = "00:00:00";
+                    submitExamCode("Time is up! Auto-submitting...");
+                    return;
+                }
+
+                let hours = Math.floor(timeRemaining / 3600);
+                let minutes = Math.floor((timeRemaining % 3600) / 60);
+                let seconds = timeRemaining % 60;
+                
+                timerDisplay.textContent = `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+            }, 1000);
+        }
+
+        function finishExam(message) {
+            clearInterval(timerInterval);
+            localStorage.removeItem("examEndTime_<%= studentName %>"); // Clear timer storage
+            document.body.innerHTML = `<h1 style='text-align:center;color:black;margin-top:20%;'>${message}</h1>`;
+        }
+
+
+        const defaultTemplates = {
+            Cpp: "#include <iostream>\nusing namespace std;\n\nint main() {\n    cout << \"Hello World!\" << endl;\n    return 0;\n}",
+            Python: "print(\"Hello World!\")",
+            Java: "public class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello World!\");\n    }\n}"
+        };
+
+        let currentLang = document.getElementById("language").value;
+        if (editor.getValue().trim() === "") editor.setValue(defaultTemplates[currentLang]);
+
+        document.getElementById("language").addEventListener("change", (e) => {
+            const newLang = e.target.value;
+            const currentCode = editor.getValue().trim();
+            const oldTemplate = defaultTemplates[currentLang].trim();
+
+            if (currentCode === "" || currentCode === oldTemplate) editor.setValue(defaultTemplates[newLang]);
+
+            if (newLang === "Python") editor.setOption("mode", "text/x-python");
+            else if (newLang === "Cpp") editor.setOption("mode", "text/x-c++src");
+            else if (newLang === "Java") editor.setOption("mode", "text/x-java");
+
+            currentLang = newLang;
+        });
+
+        document.getElementById("runBtn").addEventListener("click", () => {
+            const code = editor.getValue();
+            const lang = document.getElementById("language").value;
+            term.reset(); 
+            socket.emit("run", { code, lang }); 
+        });
+
+        socket.on("output", (data) => term.write(data.replace(/\n/g, '\r\n'))); 
+
+        let currentLine = ""; 
+        term.onData(data => {
+            if (data === '\r') { 
+                term.write('\r\n');
+                socket.emit('input', '\n'); 
+                currentLine = ""; 
+            } else if (data === '\u007f') {
+                if (currentLine.length > 0) {
+                    term.write('\b \b');
+                    currentLine = currentLine.slice(0, -1);
+                }
+            } else {
+                currentLine += data;
+                term.write(data);
+                socket.emit('input', data);
+            }
+        });
+
+        document.getElementById("submit-code").addEventListener("click", () => submitExamCode("Code submitted successfully!"));
+
+        async function submitExamCode(alertMessage) {
+            const code = editor.getValue(); 
+            if (!code.trim() && timeRemaining > 0) return showCustomAlert("Please write some code before submitting.");
+
+            document.getElementById("submit-code").disabled = true;
+            try {
+                await fetch("/submit-code", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ code: code })
+                });
+                alert(alertMessage); 
+                finishExam("Exam completed successfully. You may close the tab.");
+            } catch (error) { showCustomAlert("Error connecting to server. Call the invigilator."); }
+        }
+
+        window.addEventListener('resize', () => fitAddon.fit());
+
+
+        function showCustomAlert(message) {
+            const alertBox = document.createElement('div');
+            alertBox.style.cssText = 'position:fixed; top:20px; left:50%; transform:translateX(-50%); background-color:#dc3545; color:white; padding:15px 30px; border-radius:8px; font-weight:bold; font-size:18px; z-index:10000; box-shadow:0 4px 15px rgba(0,0,0,0.3);';
+            alertBox.innerText = message;
+            document.body.appendChild(alertBox);
+            setTimeout(() => alertBox.remove(), 4000);
+        }
+
+        async function triggerWarning(message) {
+            try {
+                const response = await fetch('/record-warning', { method: 'POST', headers: { 'Content-Type': 'application/json' }});
+                const data = await response.json();
+                if (data.locked) {
+                    showCustomAlert("WARNING LIMIT REACHED, TEST TERMINATED");
+                    clearInterval(timerInterval);
+                    document.body.innerHTML = "<h1 style='text-align:center;color:red;margin-top:20%;'>EXAM TERMINATED DUE TO MALPRACTICE.</h1>";
+                } else {
+                    showCustomAlert(`Warning ${data.warnings}/${maxWarnings}: ${message}`);
+                }
+            } catch (err) { console.error("Error communicating warning."); }
+        }
+
+        document.addEventListener("visibilitychange", function () {
+            if (document.hidden && document.getElementById("exam-container").style.display === 'flex') triggerWarning("Do not switch tabs!");
+        });
+
+        window.addEventListener("blur", () => {
+            if (document.getElementById("exam-container").style.display === 'flex') triggerWarning("You clicked outside the exam window! Stay focused on this screen.");
+        });
+
+        document.addEventListener("fullscreenchange", function () {
+            const examContainer = document.getElementById("exam-container");
+            if (!document.fullscreenElement && examContainer.style.display === 'flex') {
+                triggerWarning("DO NOT EXIT FULLSCREEN!");
+                examContainer.style.display = 'none';
+                const overlay = document.createElement('div');
+                overlay.id = 'force-fullscreen-overlay';
+                overlay.style.cssText = 'position:fixed; top:0; left:0; width:100%; height:100%; background:white; z-index:9999; display:flex; flex-direction:column; justify-content:center; align-items:center;';
+                overlay.innerHTML = `
+                    <h2 class="text-danger fw-bold mb-3">You left fullscreen mode!</h2>
+                    <p class="fs-5 text-secondary">Your exam interface is hidden to prevent malpractice.</p>
+                    <button class="btn btn-danger btn-lg mt-4 fw-bold shadow" onclick="reEnterFullscreen()">Return to Exam in Fullscreen</button>
+                `;
+                document.body.appendChild(overlay);
+            }
+        });
+
+        editor.on('copy', (cm, event) => event.preventDefault());
+        editor.on('paste', (cm, event) => event.preventDefault());
+        editor.on('cut', (cm, event) => event.preventDefault());
+        editor.on('drop', (cm, event) => { event.preventDefault(); triggerWarning("Drag and drop is strictly prohibited."); });
+
+        document.addEventListener("contextmenu", event => event.preventDefault());
+
+        document.addEventListener("keydown", function (event) {
+            if (event.key === "F12" || event.key === "F5") { event.preventDefault(); triggerWarning("DevTools and Refresh are blocked."); }
+            if (event.ctrlKey && ["r", "u", "c", "v", "x"].includes(event.key.toLowerCase())) { event.preventDefault(); triggerWarning("Keyboard shortcuts are prohibited."); }
+            if (event.ctrlKey && event.shiftKey && ["i", "j", "c"].includes(event.key.toLowerCase())) { event.preventDefault(); triggerWarning("Developer tools are strictly prohibited."); }
+        });
+
+        window.addEventListener("beforeunload", function (event) {
+            if (document.getElementById("exam-container").style.display === 'flex') {
+                event.preventDefault();
+                return (event.returnValue = "Refreshing will end your test!");
+            }
+        });
+
+        setInterval(function() {
+            const startTime = performance.now();
+            debugger; 
+            if (performance.now() - startTime > 100) {
+                triggerWarning("Developer Tools detected! Close the console immediately.");
+                document.getElementById("exam-container").style.display = 'none';
+            }
+        }, 1000);
+
+socket.on("clear-timer-memory", (data) => {
+    if (data.studentName === "<%= studentName %>") {
+        localStorage.removeItem("examEndTime_<%= studentName %>");
+        
+        alert("The Admin has reset your session. Your timer and question have been reset.");
+        window.location.reload();
+    }
+});          
+socket.on("clear-timer-memory-all", () => {
+    localStorage.removeItem("examEndTime_<%= studentName %>");
+    alert("The Admin has performed a GLOBAL RESET. Your session is restarting.");
+    window.location.reload();
+});
+
+socket.on("force-logout", () => {
+    alert("Your exam has been reset by the Administrator. You are being logged out.");
+    window.location.href = "/logout"; 
+});
+        
+    </script>
+</body>
+</html>

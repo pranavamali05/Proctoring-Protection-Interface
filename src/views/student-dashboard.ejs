@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student Portal</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background-color: #f8f9fa; font-family: Arial, sans-serif; }
+        .formal-text { color: #495057; line-height: 1.6; }
+    </style>
+</head>
+<body>
+    
+    <nav class="navbar navbar-dark bg-dark mb-4 shadow-sm">
+        <div class="container">
+            <span class="navbar-brand mb-0 h1">Student Examination Portal</span>
+            <a href="/logout" class="btn btn-outline-light btn-sm">Sign Out</a>
+        </div>
+    </nav>
+
+    <div class="container">
+        <div class="row mb-4">
+            <div class="col-12">
+                <h3 class="fw-normal text-secondary">Welcome, <%= student.name %></h3>
+                <hr>
+            </div>
+        </div>
+
+        <div class="row">
+            <div class="col-md-8 mb-4">
+                <div class="card shadow-sm border-0 h-100">
+                    <div class="card-body p-4 formal-text">
+                        <h5 class="card-title fw-bold mb-3">Programming Lab Examination</h5>
+                        <p>You are about to enter the secure examination environment. Please review the following details carefully before proceeding.</p>
+                        
+                        <ul class="mb-4">
+                            <li><strong>Duration:</strong> 180 Minutes. The timer begins immediately upon starting the test.</li>
+                            <li><strong>Format:</strong> You will be assigned one question randomly from the laboratory question bank.</li>
+                            <li><strong>Supported Languages:</strong> C++, Python, and Java.</li>
+                            <li><strong>Submission:</strong> Ensure you click the "Submit Final Exam" button before the timer expires.</li>
+                        </ul>
+
+                        <div class="alert alert-secondary border-0" role="alert">
+                            <strong>Note on Academic Integrity:</strong> This environment is strictly monitored. Navigating away from the active window, exiting fullscreen, or attempting to use unauthorized keyboard shortcuts will result in immediate termination of your exam.
+                        </div>
+
+                        <div class="mt-4 pt-3 border-top">
+                            <% if(student.examStatus === 'locked') { %>
+                                <button class="btn btn-danger px-4" disabled>Exam Locked</button>
+                                <span class="ms-2 text-danger">Please contact your invigilator.</span>
+                            <% } else if(student.examStatus === 'completed') { %>
+                                <button class="btn btn-secondary px-4" disabled>Exam Completed</button>
+                                <span class="ms-2 text-muted">You have already submitted your exam.</span>
+                            <% } else if(student.examStatus === 'waiting') { %>
+                                <a href="/test" id="take-test-btn" class="btn btn-secondary px-5 disabled" aria-disabled="true">Waiting for Admin to Unlock...</a>
+                            <% } else { %>
+                                <a href="/test" id="take-test-btn" class="btn btn-primary px-5">Take Test</a>
+                            <% } %>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-md-4 mb-4">
+                <div class="card shadow-sm border-0 bg-white">
+                    <div class="card-body p-4">
+                        <h6 class="card-title fw-bold text-secondary mb-3">Account Settings</h6>
+                        <p class="small text-muted mb-4">Update your login credentials here.</p>
+                        
+                        <form action="/student/change-password" method="POST">
+                            <div class="mb-3">
+                                <label class="form-label small text-muted">Current Password</label>
+                                <input type="password" name="currentPassword" class="form-control form-control-sm" required>
+                            </div>
+                            <div class="mb-4">
+                                <label class="form-label small text-muted">New Password</label>
+                                <input type="password" name="newPassword" class="form-control form-control-sm" required minlength="6">
+                            </div>
+                            <button type="submit" class="btn btn-outline-secondary btn-sm w-100">Update Password</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io();
+        const btn = document.getElementById('take-test-btn');
+
+        socket.on('exam-is-live', () => {
+            if(btn && btn.classList.contains('disabled')) {
+                btn.classList.remove('btn-secondary', 'disabled');
+                btn.classList.add('btn-primary');
+                btn.removeAttribute('aria-disabled');
+                btn.innerText = "Take Test";
+                alert("The Admin has started the exam! You may now begin.");
+            }
+        });
+
+        socket.on('exam-is-locked', () => {
+            if(btn && !btn.classList.contains('disabled')) {
+                btn.classList.remove('btn-primary');
+                btn.classList.add('btn-secondary', 'disabled');
+                btn.setAttribute('aria-disabled', 'true');
+                btn.innerText = "Waiting for Admin to Unlock...";
+                alert("The Admin has locked the exam access. Please wait.");
+            }
+        });
+
+        // Listen for the Admin Reset signal
+        socket.on("clear-timer-memory", (data) => {
+            if (data.studentName === "<%= student.name %>") {
+                // 1. Wipe local timer
+                localStorage.removeItem("examEndTime_<%= student.name %>");
+                
+                // 2. REFRESH THE PAGE
+                // This forces the dashboard to re-check the database status
+                // If they were 'locked', the button will now be 'pending' or 'waiting'
+                window.location.reload(); 
+            }
+        });
+    </script>
+</body>
+</html>
