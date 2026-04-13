@@ -58,6 +58,7 @@
         </div>
 
         <div class="row flex-grow-1" style="min-height: 0;"> 
+            
             <div class="col-md-6 h-100 d-flex flex-column pe-3">
                 <div class="card border-primary shadow-sm flex-grow-1 d-flex flex-column mb-0">
                     <div class="card-header bg-primary text-white py-2 fw-bold flex-shrink-0">Your Question</div>
@@ -68,27 +69,27 @@
             </div>
 
             <div class="col-md-6 h-100 d-flex flex-column ps-1">
-                <div class="d-flex flex-column mb-3" style="height: 60%;">
-                    <div class="d-flex justify-content-between mb-2 align-items-center flex-shrink-0">
-                        <h5 class="m-0 text-secondary fw-bold">Code Editor</h5>
-                        <div class="d-flex gap-2">
-                            <select class="form-select form-select-sm w-auto fw-bold" id="language">
-                                <option value="Cpp">C++</option>
-                                <option value="Python">Python</option>
-                                <option value="Java">Java</option>
-                            </select>
-                            <button id="runBtn" class="btn btn-primary btn-sm fw-bold">Run ▷</button>
-                        </div>
-                    </div>
-                    <div class="editor-wrapper flex-grow-1 border rounded" style="overflow: hidden; display: flex; flex-direction: column;">
-                        <textarea id="editor"></textarea>
+                <div class="d-flex justify-content-between mb-2 align-items-center flex-shrink-0">
+                    <h5 class="m-0 text-secondary fw-bold" id="panel-title">Code Editor</h5>
+                    <div class="d-flex gap-2">
+                        <select class="form-select form-select-sm w-auto fw-bold" id="language">
+                            <option value="Cpp">C++</option>
+                            <option value="Python">Python</option>
+                            <option value="Java">Java</option>
+                            <option value="SQL">SQL</option>
+                            <option value="Jupyter">Jupyter (ML)</option>
+                        </select>
+                        <button id="runBtn" class="btn btn-primary btn-sm fw-bold">Run ▷</button>
                     </div>
                 </div>
 
-                <div class="d-flex flex-column" style="height: 40%;">
-                    <div class="mb-1 text-secondary fw-bold flex-shrink-0">Terminal Output</div>
-                    <div id="terminal-container" class="terminal-wrapper flex-grow-1 border rounded" style="background-color: black; overflow: hidden; padding: 10px;"></div>
+                <div id="editor-container" class="editor-wrapper flex-grow-0 border rounded mb-3" style="overflow: hidden; display: flex; flex-direction: column; height: 60%;">
+                    <textarea id="editor"></textarea>
                 </div>
+
+                <div class="mb-1 text-secondary fw-bold flex-shrink-0" id="terminal-title">Terminal Output</div>
+
+                <div id="terminal-container" class="terminal-wrapper flex-grow-1 border rounded" style="background-color: black; overflow: hidden; padding: 10px; height: 40%; min-height: 200px;"></div>
             </div>
         </div>
     </div>
@@ -138,13 +139,11 @@
             showCustomAlert("The Admin has locked the exam access. Please wait.");
         });
 
-
         history.pushState(null, null, location.href);
         window.onpopstate = function () {
             history.pushState(null, null, location.href);
             triggerWarning("You cannot use the Back button! Stay on the exam page.");
         };
-
 
         const editor = CodeMirror.fromTextArea(document.getElementById("editor"), {
             mode: "text/x-c++src",
@@ -158,6 +157,7 @@
         term.loadAddon(fitAddon);
         term.open(document.getElementById('terminal-container'));
 
+        const mysqlPrompt = "\r\n\x1b[1;36mmysql>\x1b[0m "; 
 
         const timerDisplay = document.getElementById('timer');
         let timerInterval;
@@ -216,10 +216,9 @@
 
         function finishExam(message) {
             clearInterval(timerInterval);
-            localStorage.removeItem("examEndTime_<%= studentName %>"); // Clear timer storage
+            localStorage.removeItem("examEndTime_<%= studentName %>"); 
             document.body.innerHTML = `<h1 style='text-align:center;color:black;margin-top:20%;'>${message}</h1>`;
         }
-
 
         const defaultTemplates = {
             Cpp: "#include <iostream>\nusing namespace std;\n\nint main() {\n    cout << \"Hello World!\" << endl;\n    return 0;\n}",
@@ -230,16 +229,65 @@
         let currentLang = document.getElementById("language").value;
         if (editor.getValue().trim() === "") editor.setValue(defaultTemplates[currentLang]);
 
+        // ==========================================
+        // UI SHAPE-SHIFTING LOGIC
+        // ==========================================
         document.getElementById("language").addEventListener("change", (e) => {
             const newLang = e.target.value;
             const currentCode = editor.getValue().trim();
-            const oldTemplate = defaultTemplates[currentLang].trim();
+            const oldTemplate = defaultTemplates[currentLang] ? defaultTemplates[currentLang].trim() : "";
 
-            if (currentCode === "" || currentCode === oldTemplate) editor.setValue(defaultTemplates[newLang]);
+            const editorContainer = document.getElementById("editor-container");
+            const terminalContainer = document.getElementById("terminal-container");
+            const terminalTitle = document.getElementById("terminal-title");
+            const panelTitle = document.getElementById("panel-title");
+            const runBtn = document.getElementById("runBtn");
 
-            if (newLang === "Python") editor.setOption("mode", "text/x-python");
-            else if (newLang === "Cpp") editor.setOption("mode", "text/x-c++src");
-            else if (newLang === "Java") editor.setOption("mode", "text/x-java");
+            if (newLang === "SQL") {
+                editorContainer.style.display = "none";
+                terminalTitle.style.display = "none";
+                runBtn.style.display = "none";
+                panelTitle.innerText = "Interactive MySQL Shell";
+                terminalContainer.style.height = "100%"; 
+                
+                term.reset();
+                term.write("Welcome to the MySQL Interactive Monitor.\r\nType your SQL commands and press Enter.");
+                term.write(mysqlPrompt);
+                
+                setTimeout(() => { fitAddon.fit(); }, 100); 
+            } 
+            else if (newLang === "Jupyter") {
+                editorContainer.style.display = "flex";
+                terminalTitle.style.display = "block";
+                runBtn.style.display = "block";
+                runBtn.innerText = "Run Cell ▷";
+                panelTitle.innerText = "ML / Data Science Cell";
+                terminalContainer.style.height = "40%"; 
+                editorContainer.style.height = "60%";   
+
+                editor.setOption("mode", "text/x-python"); 
+
+                setTimeout(() => { editor.refresh(); fitAddon.fit(); }, 100);
+            }
+            else {
+                editorContainer.style.display = "flex";
+                terminalTitle.style.display = "block";
+                runBtn.style.display = "block";
+                runBtn.innerText = "Run ▷";
+                panelTitle.innerText = "Code Editor";
+                terminalContainer.style.height = "40%"; 
+                editorContainer.style.height = "60%";   
+
+                if (currentCode === "" || currentCode === oldTemplate) {
+                    editor.setValue(defaultTemplates[newLang] || "");
+                }
+
+                if (newLang === "Python") editor.setOption("mode", "text/x-python");
+                else if (newLang === "Cpp") editor.setOption("mode", "text/x-c++src");
+                else if (newLang === "Java") editor.setOption("mode", "text/x-java");
+
+                setTimeout(() => { editor.refresh(); fitAddon.fit(); }, 100);
+            }
 
             currentLang = newLang;
         });
@@ -251,23 +299,140 @@
             socket.emit("run", { code, lang }); 
         });
 
-        socket.on("output", (data) => term.write(data.replace(/\n/g, '\r\n'))); 
+        // ==========================================
+        // SERVER OUTPUT & PLOT IMAGE INTERCEPTOR
+        // ==========================================
+        let isPlotting = false;
+        let plotBuffer = "";
 
-        let currentLine = ""; 
-        term.onData(data => {
-            if (data === '\r') { 
-                term.write('\r\n');
-                socket.emit('input', '\n'); 
-                currentLine = ""; 
-            } else if (data === '\u007f') {
-                if (currentLine.length > 0) {
-                    term.write('\b \b');
-                    currentLine = currentLine.slice(0, -1);
+        socket.on("output", (data) => { 
+            const lang = document.getElementById("language").value;
+            
+            // --- 1. IF WE ARE IN THE MIDDLE OF DOWNLOADING AN IMAGE ---
+            if (isPlotting) {
+                plotBuffer += data;
+                
+                // Did we finally receive the end marker in this chunk?
+                if (plotBuffer.includes("___PLOT_END___")) {
+                    const parts = plotBuffer.split("___PLOT_END___");
+                    renderPlotBox(parts[0]); // Pass the complete Base64 string to the UI
+                    
+                    isPlotting = false;
+                    plotBuffer = "";
+                    
+                    // Print any leftover text that came after the image
+                    if (parts[1] && parts[1].trim()) term.write(parts[1].replace(/\n/g, '\r\n'));
                 }
-            } else {
-                currentLine += data;
-                term.write(data);
-                socket.emit('input', data);
+                return; // Stop here so we don't print raw base64 to the terminal
+            }
+
+            // --- 2. IF WE JUST RECEIVED THE START OF AN IMAGE ---
+            if (data.includes("___PLOT_START___")) {
+                const parts = data.split("___PLOT_START___");
+
+                // Print any normal text that came before the plot marker
+                if (parts[0] && parts[0].trim()) term.write(parts[0].replace(/\n/g, '\r\n'));
+
+                plotBuffer = parts[1]; // Start buffering the image code
+                isPlotting = true;
+
+                // Catch the rare case where the entire image fit in one single chunk
+                if (plotBuffer.includes("___PLOT_END___")) {
+                    const endParts = plotBuffer.split("___PLOT_END___");
+                    renderPlotBox(endParts[0]);
+                    
+                    isPlotting = false;
+                    plotBuffer = "";
+                    
+                    if (endParts[1] && endParts[1].trim()) term.write(endParts[1].replace(/\n/g, '\r\n'));
+                }
+                return;
+            }
+
+            // --- 3. NORMAL TEXT OUTPUT ---
+            term.write(data.replace(/\n/g, '\r\n')); 
+            
+            if (lang === "SQL" && (data.includes("rows to display") || data.includes("rows returned") || data.includes("Error:"))) {
+                term.write(mysqlPrompt);
+            }
+        });
+
+        // Helper function to keep the socket listener clean
+        function renderPlotBox(base64Data) {
+            let plotBox = document.getElementById("plot-viewer");
+            if (!plotBox) {
+                plotBox = document.createElement("div");
+                plotBox.id = "plot-viewer";
+                plotBox.style.cssText = "position:absolute; top:20px; right:20px; z-index:9999; background:white; padding:15px; border-radius:8px; box-shadow: 0px 10px 30px rgba(0,0,0,0.5); max-width: 45%;";
+                
+                const header = document.createElement("div");
+                header.innerHTML = "<h6 class='fw-bold text-dark mb-2'>📊 Output Plot</h6>";
+                
+                const closeBtn = document.createElement("button");
+                closeBtn.innerText = "Close Plot ✖";
+                closeBtn.className = "btn btn-danger btn-sm w-100 mt-2 fw-bold";
+                closeBtn.onclick = () => plotBox.style.display = "none"; 
+                
+                const imgElement = document.createElement("img");
+                imgElement.id = "plot-image";
+                imgElement.style.maxWidth = "100%";
+                imgElement.style.border = "1px solid #ddd";
+
+                plotBox.appendChild(header);
+                plotBox.appendChild(imgElement);
+                plotBox.appendChild(closeBtn);
+                document.body.appendChild(plotBox);
+            }
+
+            document.getElementById("plot-image").src = "data:image/png;base64," + base64Data;
+            plotBox.style.display = "block";
+        }
+
+        // ==========================================
+        // TERMINAL INPUT HANDLING
+        // ==========================================
+        let currentLine = "";   
+        let commandBuffer = ""; 
+
+        term.onData(data => {
+            const lang = document.getElementById("language").value;
+
+            if (lang === "SQL") {
+                if (data === '\r') { 
+                    if (commandBuffer.trim() !== "") {
+                        term.write('\r\n'); 
+                        socket.emit("run", { code: commandBuffer, lang: lang });
+                    } else {
+                        term.write(mysqlPrompt); 
+                    }
+                    commandBuffer = ""; 
+                } 
+                else if (data === '\u007f') { 
+                    if (commandBuffer.length > 0) {
+                        term.write('\b \b');
+                        commandBuffer = commandBuffer.slice(0, -1);
+                    }
+                } 
+                else { 
+                    commandBuffer += data;
+                    term.write(data);
+                }
+            } 
+            else {
+                if (data === '\r') { 
+                    term.write('\r\n');
+                    socket.emit('input', '\n'); 
+                    currentLine = ""; 
+                } else if (data === '\u007f') {
+                    if (currentLine.length > 0) {
+                        term.write('\b \b');
+                        currentLine = currentLine.slice(0, -1);
+                    }
+                } else {
+                    currentLine += data;
+                    term.write(data);
+                    socket.emit('input', data);
+                }
             }
         });
 
@@ -275,7 +440,7 @@
 
         async function submitExamCode(alertMessage) {
             const code = editor.getValue(); 
-            if (!code.trim() && timeRemaining > 0) return showCustomAlert("Please write some code before submitting.");
+            if (!code.trim()) return showCustomAlert("Please write some code before submitting.");
 
             document.getElementById("submit-code").disabled = true;
             try {
@@ -291,7 +456,9 @@
 
         window.addEventListener('resize', () => fitAddon.fit());
 
-
+        // ==========================================
+        // SECURITY / ANTI-CHEAT LOGIC
+        // ==========================================
         function showCustomAlert(message) {
             const alertBox = document.createElement('div');
             alertBox.style.cssText = 'position:fixed; top:20px; left:50%; transform:translateX(-50%); background-color:#dc3545; color:white; padding:15px 30px; border-radius:8px; font-weight:bold; font-size:18px; z-index:10000; box-shadow:0 4px 15px rgba(0,0,0,0.3);';
@@ -368,24 +535,52 @@
             }
         }, 1000);
 
-socket.on("clear-timer-memory", (data) => {
-    if (data.studentName === "<%= studentName %>") {
-        localStorage.removeItem("examEndTime_<%= studentName %>");
+        // ==========================================
+        // ADMIN RESET & LOGOUT LISTENERS
+        // ==========================================
+        socket.on("clear-timer-memory", (data) => {
+            if (data.studentName === "<%= studentName %>") {
+                // 1. Instantly stop the clock on the screen
+                clearInterval(timerInterval);
+                
+                // 2. NUCLEAR OPTION: Destroy any and all saved timers in the browser
+                for (let key in localStorage) {
+                    if (key.startsWith("examEndTime_")) {
+                        localStorage.removeItem(key);
+                    }
+                }
+                
+                showCustomAlert("The Admin has reset your session. Your timer and question have been reset.");
+                setTimeout(() => {
+                    window.location.reload();
+                }, 2000);
+            }
+        });          
         
-        alert("The Admin has reset your session. Your timer and question have been reset.");
-        window.location.reload();
-    }
-});          
-socket.on("clear-timer-memory-all", () => {
-    localStorage.removeItem("examEndTime_<%= studentName %>");
-    alert("The Admin has performed a GLOBAL RESET. Your session is restarting.");
-    window.location.reload();
-});
+        socket.on("clear-timer-memory-all", () => {
+            // 1. Instantly stop the clock on the screen
+            clearInterval(timerInterval);
+            
+            // 2. NUCLEAR OPTION: Destroy any and all saved timers in the browser
+            for (let key in localStorage) {
+                if (key.startsWith("examEndTime_")) {
+                    localStorage.removeItem(key);
+                }
+            }
+            
+            showCustomAlert("GLOBAL RESET triggered by Admin! Restarting your session...");
+            setTimeout(() => {
+                window.location.reload();
+            }, 2000);
+        });
 
-socket.on("force-logout", () => {
-    alert("Your exam has been reset by the Administrator. You are being logged out.");
-    window.location.href = "/logout"; 
-});
+        // 👇 RESTORED: The force-logout listener that was accidentally overwritten
+        socket.on("force-logout", () => {
+            showCustomAlert("Your exam has been reset by the Administrator. You are being logged out.");
+            setTimeout(() => {
+                window.location.href = "/logout"; 
+            }, 2000);
+        });
         
     </script>
 </body>

@@ -9,7 +9,6 @@ const userSchema = new mongoose.Schema({
     assignedQuestion: { type: String, default: null } 
 });
 
-// THIS IS THE LINE THAT WAS MISSING! 
-// It creates the model and exports it so server.js can use it.
+
 const collection = new mongoose.model("users", userSchema);
 module.exports = collection;

@@ -7,7 +7,22 @@ const fs = require("fs");
 const os = require("os");
 const session = require("express-session");
 const bcrypt = require("bcrypt");
-const { spawn } = require("child_process");
+const { spawn, exec } = require("child_process"); // Combined imports
+const mysql = require('mysql2');
+
+const mlSessions = {}; // Stores the persistent Docker Jupyter kernels
+const processes = {};  // Stores standard execution processes
+
+// Configure this to match your XAMPP or local MySQL setup
+const pool = mysql.createPool({
+    host: 'localhost',
+    user: 'root',        // Default XAMPP user
+    password: '',        
+    multipleStatements: true, 
+    waitForConnections: true,
+    connectionLimit: 10,
+    queueLimit: 0
+});
 
 const collection = require("./config");
 const Question = require("./questions");
@@ -115,7 +130,6 @@ app.post("/admin/reset-student", requireAuth, requireAdmin, async (req, res) => 
             });
 
             io.to(student.name).emit("clear-timer-memory", { studentName: student.name });
-
             io.to(student.name).emit("force-logout");
 
             if (isGlobalExamLive) {
@@ -185,19 +199,25 @@ app.post("/admin/toggle-exam", requireAuth, requireAdmin, async (req, res) => {
         if (!action) return res.status(400).json({ success: false, message: "No action provided" });
 
         if (action === 'unlock') {
-            await collection.updateMany(
-                { role: "student", examStatus: "waiting" },
+            // 👇 Removed 'role' filter, added logging
+            const result = await collection.updateMany(
+                { examStatus: "waiting" },
                 { $set: { examStatus: "pending" } }
             );
+            console.log(`🔓 UNLOCK: Changed ${result.modifiedCount} students from waiting to pending.`);
+
             isGlobalExamLive = true;
             io.emit("exam-is-live");
             return res.json({ success: true, message: "Exam Unlocked!" });
 
         } else if (action === 'lock') {
-            await collection.updateMany(
-                { role: "student", examStatus: "pending" },
+            // 👇 Removed 'role' filter, added logging
+            const result = await collection.updateMany(
+                { examStatus: "pending" },
                 { $set: { examStatus: "waiting" } }
             );
+            console.log(`🔒 LOCK: Changed ${result.modifiedCount} students from pending to waiting.`);
+
             isGlobalExamLive = false;
             io.emit("exam-is-locked");
             return res.json({ success: true, message: "Exam Locked!" });
@@ -303,8 +323,6 @@ app.post("/submit-code", requireAuth, async (req, res) => {
     } catch (error) { res.status(500).json({ success: false, message: "Error saving file." }); }
 });
 
-const processes = {};
-
 io.on("connection", (socket) => {
     
     socket.on("join-private-room", (username) => {
@@ -387,6 +405,139 @@ io.on("connection", (socket) => {
                 handleProcess(javaProcess, socket, [dirPath]); 
             }
             
+            else if (lang === "SQL") {
+                if (!code || code.trim() === "") {
+                    socket.emit("output", "\r\n[Please enter some SQL commands.]");
+                    return;
+                }
+
+                pool.query(code, (scriptErr, results) => {
+                    if (scriptErr) {
+                        socket.emit("output", `\r\nMySQL Error: ${scriptErr.message}`);
+                    } else {
+                        let finalRows = null;
+                        
+                        if (Array.isArray(results)) {
+                            if (results.some(r => Array.isArray(r))) {
+                                finalRows = results.filter(r => Array.isArray(r)).pop();
+                            } else {
+                                finalRows = results;
+                            }
+                        }
+
+                        if (!Array.isArray(finalRows)) {
+                            socket.emit("output", `\r\n[Script executed successfully.]\r\n(0 rows to display. Did you forget a SELECT or SHOW statement?)`);
+                        } 
+                        else if (finalRows.length === 0) {
+                            socket.emit("output", `\r\n[Query executed successfully, but returned 0 rows.]`);
+                        } 
+                        else {
+                            const columns = Object.keys(finalRows[0]).join(" | ");
+                            const separator = "-".repeat(columns.length + 10);
+                            let outputText = `\r\n${columns}\r\n${separator}\r\n`;
+                            
+                            finalRows.forEach(row => {
+                                outputText += Object.values(row).join(" | ") + "\r\n";
+                            });
+                            
+                            socket.emit("output", outputText);
+                        }
+                    }
+                });
+            }
+            // ==========================================
+            // NEW JUPYTER ML KERNEL (DOCKERIZED)
+            // ==========================================
+            else if (lang === "Jupyter") {
+                if (!code || code.trim() === "") return;
+
+                const SECRET_MARKER = "___CELL_COMPLETE___";
+
+                // 1. If this student doesn't have a container running, start one!
+                // 1. If this student doesn't have a container running, start one!
+                if (!mlSessions[socket.id]) {
+                    const containerName = `ml_kernel_${socket.id}`;
+
+                    // 👇 NEW: Get the absolute path to your datasets folder on Windows
+                    const datasetPath = path.resolve(path.join(__dirname, 'datasets')); 
+
+                    // --- 🐳 SPAWN ISOLATED DOCKER CONTAINER ---
+                    mlSessions[socket.id] = spawn('docker', [
+                        'run', '-i', '--rm', 
+                        '--name', containerName, 
+                        '--net', 'none',          
+                        '--memory', '1g',         
+                        '--cpus', '0.5',
+                        // 👇 NEW: The Secure Bridge into the container
+                        '-v', `${datasetPath}:/app/datasets:ro`, 
+                        'local-ml-sandbox',       
+                        'python', '-i', '-u', '-q'
+                    ]);
+
+                    // --- 🚀 INJECT MATPLOTLIB OVERRIDE ON BOOT ---
+                    const initScript = `
+import matplotlib
+matplotlib.use('Agg') 
+import matplotlib.pyplot as plt
+import io
+import base64
+
+def custom_show():
+    buf = io.BytesIO()
+    plt.savefig(buf, format='png', bbox_inches='tight')
+    buf.seek(0)
+    img_str = base64.b64encode(buf.read()).decode('utf-8')
+    # 👇 CHANGED TO DISTINCT START AND END MARKERS 👇
+    print("___PLOT_START___" + img_str + "___PLOT_END___")
+    plt.clf() 
+
+plt.show = custom_show
+\n`;
+                    mlSessions[socket.id].stdin.write(initScript);
+
+                    // 2. Listen for standard output AND our secret marker
+                    mlSessions[socket.id].stdout.on('data', (out) => {
+                        let output = out.toString();
+                        
+                        if (output.includes(SECRET_MARKER)) {
+                            output = output.replace(SECRET_MARKER + "\n", "").replace(SECRET_MARKER + "\r\n", "").replace(SECRET_MARKER, "");
+                            
+                            if (output.trim()) {
+                                socket.emit("output", `\r\n${output.trim()}`);
+                            }
+                            socket.emit("output", `\r\n\x1b[1;32mIn [ ]:\x1b[0m `); // Green prompt
+                        } else {
+                            let cleanOut = output.replace(/>>> /g, "").replace(/\.\.\. /g, "");
+                            if (cleanOut.trim()) socket.emit("output", `\r\n${cleanOut.trim()}`);
+                        }
+                    });
+
+                    // 3. Listen for standard errors
+                    mlSessions[socket.id].stderr.on('data', (err) => {
+                        let errorText = err.toString().replace(/>>> /g, "").replace(/\.\.\. /g, "");
+                        if (errorText.trim()) socket.emit("output", `\r\n\x1b[1;31m${errorText.trim()}\x1b[0m`);
+                    });
+                }
+
+                socket.emit("output", `\r\n\x1b[1;36m[Executing Cell...]\x1b[0m`);
+
+                // 4. Safely wrap their multi-line code in a try/except/finally block
+                const sanitizedCode = code.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+                
+                const pythonCommand = `
+try:
+    exec("""${sanitizedCode}""")
+except Exception as e:
+    import traceback
+    traceback.print_exc()
+finally:
+    print('${SECRET_MARKER}')
+\n`;
+
+                // 5. Send to the persistent Python kernel
+                mlSessions[socket.id].stdin.write(pythonCommand);
+                return;
+            }
         } catch (err) {
             socket.emit("output", `\r\nServer Error: ${err.message}`);
             console.error("Execution setup error:", err);
@@ -399,9 +550,26 @@ io.on("connection", (socket) => {
     });
 
     socket.on("disconnect", () => {
+        console.log("A user disconnected:", socket.id);
+        
+        // Kill Standard Execution Processes
         if (processes[socket.id]) {
             processes[socket.id].kill();
             delete processes[socket.id];
+        }
+        
+        // --- KILL PERSISTENT ML KERNELS (DOCKERIZED) ---
+        if (mlSessions[socket.id]) {
+            const containerName = `ml_kernel_${socket.id}`;
+            
+            mlSessions[socket.id].kill();
+            delete mlSessions[socket.id];
+            
+            // Force Docker to destroy the container
+            exec(`docker rm -f ${containerName}`, (err) => {
+                if (err) console.error(`Failed to kill Docker container ${containerName}`);
+                else console.log(`Successfully destroyed Docker Sandbox for ${socket.id}`);
+            });
         }
 
         const pyPath = path.join(__dirname, `temp_${socket.id}.py`);
@@ -438,6 +606,24 @@ function handleProcess(process, socket, pathsToClean = []) {
     });
 }
 
+async function runSafeBoot() {
+    try {
+        // 1. Force the server memory to Locked
+        isGlobalExamLive = false; 
+
+        // 2. Reach into MongoDB and force everyone who is 'pending' into 'waiting'
+        const result = await collection.updateMany(
+            { examStatus: "pending" }, 
+            { $set: { examStatus: "waiting" } }
+        );
+        
+        console.log(`Forced ${result.modifiedCount} students into 'waiting' status.`);
+    } catch (err) {
+        console.error("Safe Boot Failed:", err);
+    }
+}
+// 3. Execute the function immediately when the server turns on
+runSafeBoot();
 const port = 5000;
 server.listen(port, () => console.log(`Server running on port ${port}`));
 
